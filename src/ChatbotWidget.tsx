@@ -10,7 +10,13 @@ interface Message {
   content: string;
 }
 
-const GEMINI_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${import.meta.env.VITE_GEMINI_API_KEY}`;
+// 폴백 모델 우선순위 배열
+const GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-1.5-flash',
+  'gemini-1.5-flash-8b'
+];
 
 const ChatbotWidget: React.FC<ChatbotWidgetProps> = ({ initialContext }) => {
   const [open, setOpen] = useState(false);
@@ -20,19 +26,26 @@ const ChatbotWidget: React.FC<ChatbotWidgetProps> = ({ initialContext }) => {
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Gemini API 호출
+  // Gemini API 호출 (폴백 시스템 포함)
   const sendMessage = async (userMessage: string) => {
     setLoading(true);
     setError(null);
-    try {
-      // 현재 자막 정보에서 데이터 추출
-      const contextParts = initialContext.split('\n');
-      const currentText = contextParts.find(line => line.startsWith('현재 자막:'))?.replace('현재 자막:', '').trim() || '';
-      const referenceTranslation = contextParts.find(line => line.startsWith('번역:'))?.replace('번역:', '').trim() || '';
-      const userTranslation = contextParts.find(line => line.startsWith('내 번역:'))?.replace('내 번역:', '').trim() || '';
+    
+    let lastError: any = null;
+    
+    // 각 모델을 순서대로 시도
+    for (const model of GEMINI_MODELS) {
+      try {
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${import.meta.env.VITE_GEMINI_API_KEY}`;
+        
+        // 현재 자막 정보에서 데이터 추출
+        const contextParts = initialContext.split('\n');
+        const currentText = contextParts.find(line => line.startsWith('현재 자막:'))?.replace('현재 자막:', '').trim() || '';
+        const referenceTranslation = contextParts.find(line => line.startsWith('번역:'))?.replace('번역:', '').trim() || '';
+        const userTranslation = contextParts.find(line => line.startsWith('내 번역:'))?.replace('내 번역:', '').trim() || '';
 
-      // 개선된 프롬프트
-      const prompt = `당신은 중국어-한국어 자막 번역 전문가입니다.
+        // 개선된 프롬프트
+        const prompt = `당신은 중국어-한국어 자막 번역 전문가입니다.
 
 【현재 자막 정보】
 • 중국어 원문: ${currentText}
@@ -58,28 +71,40 @@ const ChatbotWidget: React.FC<ChatbotWidgetProps> = ({ initialContext }) => {
 • 글자수가 비교적 깁니다. 자막이라는 걸 고려하여 더 핵심 내용만 번역하도록 하세요
 
 질문: ${userMessage}`;
-      
-      const data = {
-        contents: [
-          { parts: [ { text: prompt } ] }
-        ]
-      };
-      const response = await axios.post(GEMINI_API_URL, data, { headers: { 'Content-Type': 'application/json' } });
-      const answer = response.data.candidates?.[0]?.content?.parts?.[0]?.text || '답변을 받아오지 못했습니다.';
-      setMessages(prev => [
-        ...prev,
-        { role: 'user', content: userMessage },
-        { role: 'assistant', content: answer }
-      ]);
-      setInput('');
-      setTimeout(() => {
-        inputRef.current?.focus();
-      }, 100);
-    } catch (err: any) {
-      setError('Gemini API 호출에 실패했습니다.');
-    } finally {
-      setLoading(false);
+        
+        const data = {
+          contents: [
+            { parts: [ { text: prompt } ] }
+          ]
+        };
+        
+        const response = await axios.post(apiUrl, data, { headers: { 'Content-Type': 'application/json' } });
+        const answer = response.data.candidates?.[0]?.content?.parts?.[0]?.text || '답변을 받아오지 못했습니다.';
+        
+        setMessages(prev => [
+          ...prev,
+          { role: 'user', content: userMessage },
+          { role: 'assistant', content: answer }
+        ]);
+        setInput('');
+        setTimeout(() => {
+          inputRef.current?.focus();
+        }, 100);
+        
+        // 성공하면 루프 종료
+        return;
+        
+      } catch (err: any) {
+        console.warn(`${model} 모델 호출 실패:`, err.message);
+        lastError = err;
+        // 다음 모델로 계속 시도
+        continue;
+      }
     }
+    
+    // 모든 모델이 실패한 경우
+    setError(`모든 Gemini 모델 호출에 실패했습니다. 마지막 오류: ${lastError?.message || '알 수 없는 오류'}`);
+    setLoading(false);
   };
 
   // 전송 핸들러

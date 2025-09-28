@@ -51,7 +51,8 @@ const SubtitleIntro: React.FC = () => {
       <div className="container">
         {/* 헤더 */}
         <div className="header">
-          <h1>산사나무 아래</h1>
+          <h1>4.3.3 AI 자막 번역 연습 시스템</h1>
+          <div className="subtitle">산사나무 아래</div>
           <div className="subtitle">山楂樹之戀 | Under the Hawthorn Tree</div>
           <div className="subtitle">장이모우 감독의 순수 로맨스 걸작</div>
         </div>

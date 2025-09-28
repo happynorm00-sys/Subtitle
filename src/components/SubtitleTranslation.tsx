@@ -1,12 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { collection, getDocs, query, orderBy, addDoc, serverTimestamp, where } from 'firebase/firestore';
+import { collection, getDocs, addDoc, serverTimestamp, where, deleteDoc, doc, query } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
-import ChatbotWidget from '../ChatbotWidget';
-import { saveStudySession } from '../utils/studyDataUtils';
 import { LoginModal } from './LoginModal';
 import { ProfileModal } from './ProfileModal';
 import type { ProfileModalRef } from './ProfileModal';
+import movieSubtitlesData from '../assets/movie_subtitles.json';
 
 // YouTube iframe CSS 전역 스타일 추가
 const injectYouTubeCSS = () => {
@@ -67,10 +66,12 @@ interface TourStep {
   padding?: number;
 }
 
+// 전체 자막 데이터를 JSON 파일에서 로드
+
 const SubtitleTranslation: React.FC = () => {
   const [subtitles, setSubtitles] = useState<SubtitleItem[]>([]);
   const [currentSubtitleIndex, setCurrentSubtitleIndex] = useState(0);
-  const [displaySubtitleIndex, setDisplaySubtitleIndex] = useState<number | null>(null); // 화면에 표시될 자막 인덱스
+  const [displaySubtitleIndex, setDisplaySubtitleIndex] = useState<number | null>(0);
   const [userTranslation, setUserTranslation] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -83,14 +84,14 @@ const SubtitleTranslation: React.FC = () => {
   const [player, setPlayer] = useState<any>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0); // 현재 재생 시간 추가
-  const [syncOffset, setSyncOffset] = useState(4.7); // 싱크 오프셋 추가 (기존 웹앱과 동일)
+  const [syncOffset, setSyncOffset] = useState(4.7); // 기존 웹앱과 동일한 4.7초로 복원
   const [showChineseText, setShowChineseText] = useState(true); // 중국어 표시 옵션
   const [liveTranslation, setLiveTranslation] = useState(''); // 실시간 번역 미리보기
   const [showKoreanAnswer, setShowKoreanAnswer] = useState(false); // 한국어 정답 표시 옵션
   const [characterCount, setCharacterCount] = useState(0); // 글자 수 카운터 추가
   const [showShortcuts, setShowShortcuts] = useState(false); // 단축키 도움말 표시 상태
   const [playbackRate, setPlaybackRate] = useState(1); // 재생 속도 상태 추가
-  const [aiEvaluation, setAiEvaluation] = useState<string | null>(null); // AI 평가 결과
+  const [aiEvaluation, setAiEvaluation] = useState<any>(null); // AI 평가 결과
   const [isEvaluating, setIsEvaluating] = useState(false); // AI 평가 진행 중 상태
   
   // 인증 관련
@@ -99,7 +100,7 @@ const SubtitleTranslation: React.FC = () => {
   // 모달 상태
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
-  const profileModalRef = useRef<{ refreshTranslations: () => void } | null>(null);
+  const profileModalRef = useRef<ProfileModalRef | null>(null);
   
   // 튜토리얼 관련 상태
   const [showTutorial, setShowTutorial] = useState(false);
@@ -292,40 +293,23 @@ const SubtitleTranslation: React.FC = () => {
     };
   }, []);
 
-  // Firebase에서 movieSubtitles 데이터 가져오기 (최적화된 버전)
+  // JSON 파일에서 자막 데이터 로드
   useEffect(() => {
-    const fetchSubtitles = async () => {
+    const loadSubtitles = () => {
       try {
         setLoading(true);
-        const subtitlesRef = collection(db, 'movieSubtitles');
-        const q = query(subtitlesRef, orderBy('line', 'asc'));
-        const querySnapshot = await getDocs(q);
         
-        const subtitleData: SubtitleItem[] = [];
-        let processedCount = 0;
-        
-        querySnapshot.forEach((doc) => {
-          const data = doc.data();
-          
-          // 첫 번째 자막만 로그로 확인
-          if (processedCount === 0) {
-            console.log('첫 번째 자막 데이터:', data);
-          }
-          
-          subtitleData.push({
-            id: doc.id,
-            line: data.line || processedCount,
-            start_time: data.start_time || '',
-            end_time: data.end_time || '',
-            text_cn: data.text_cn || '',
-            text_kr: data.text_kr || '',
-            vocabulary: data.vocabulary || [],
-            userTranslation: '',
-            completed: false
-          });
-          
-          processedCount++;
-        });
+        const subtitleData: SubtitleItem[] = movieSubtitlesData.map((item: any, index: number) => ({
+          id: `subtitle_${index}`,
+          line: item.line || index + 1,
+          start_time: item.start_time || '',
+          end_time: item.end_time || '',
+          text_cn: item.text_cn || '',
+          text_kr: item.text_kr || '',
+          vocabulary: item.vocabulary || [],
+          userTranslation: '',
+          completed: false
+        }));
         
         console.log(`총 ${subtitleData.length}개 자막 로드 완료`);
         console.log('자막 샘플:', subtitleData.slice(0, 3));
@@ -333,13 +317,13 @@ const SubtitleTranslation: React.FC = () => {
         setSubtitles(subtitleData);
         setLoading(false);
       } catch (err) {
-        console.error('Error fetching subtitles:', err);
+        console.error('Error loading subtitles:', err);
         setError('자막 데이터를 불러오는데 실패했습니다.');
         setLoading(false);
       }
     };
 
-    fetchSubtitles();
+    loadSubtitles();
   }, []);
 
   // 자막 데이터 로드 후 초기 동기화
@@ -686,9 +670,9 @@ const SubtitleTranslation: React.FC = () => {
     // 모든 자막이 완료되었는지 확인
     const allCompleted = updatedSubtitles.every(s => s.completed);
     if (allCompleted) {
-      // 학습 결과 저장
-      await saveStudyResults();
-      alert('🎉 모든 자막 번역이 완료되었습니다! 학습 데이터가 저장되었습니다.');
+      // 학습 결과 저장 - 임시 비활성화
+      // await saveStudyResults();
+      alert('🎉 모든 자막 번역이 완료되었습니다!');
     }
     
     // 다음 자막으로 자동 이동
@@ -727,6 +711,8 @@ const SubtitleTranslation: React.FC = () => {
   };
 
   // 학습 결과 저장 함수
+  // 학습 결과 저장 함수 - 임시 비활성화
+  /*
   const saveStudyResults = async () => {
     if (!currentUser || subtitles.length === 0) return;
     
@@ -757,6 +743,7 @@ const SubtitleTranslation: React.FC = () => {
       console.error('자막 번역 결과 저장 실패:', error);
     }
   };
+  */
 
   const handleShowHint = () => {
     setShowHint(!showHint);
@@ -1124,26 +1111,93 @@ const SubtitleTranslation: React.FC = () => {
 💡 개선 제안
 [구체적인 개선 방향 1-2개 제시]`;
 
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${import.meta.env.VITE_GEMINI_API_KEY}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          contents: [{
-            parts: [{
-              text: prompt
-            }]
-          }]
-        })
-      });
+      // 폴백 모델 우선순위 배열
+      const MODELS = [
+        { type: 'gemini', name: 'gemini-2.5-flash-lite', priority: 1 },
+        { type: 'gemini', name: 'gemini-1.5-flash', priority: 2 },
+        { type: 'gemini', name: 'gemini-2.0-flash', priority: 3 },
+        { type: 'gpt', name: 'gpt-4o-mini', priority: 4 },
+        { type: 'gpt', name: 'gpt-3.5-turbo-0125', priority: 5 },
+        { type: 'gpt', name: 'gpt-4.1-mini', priority: 6 }
+      ];
 
-      if (!response.ok) {
-        throw new Error('API 호출 실패');
+      let lastError: any = null;
+      let evaluation = '';
+
+      // 각 모델을 순서대로 시도
+      for (const model of MODELS) {
+        try {
+          if (model.type === 'gemini') {
+            // Gemini API 호출
+            const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model.name}:generateContent?key=${import.meta.env.VITE_GEMINI_API_KEY}`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                contents: [{
+                  parts: [{
+                    text: prompt
+                  }]
+                }]
+              })
+            });
+
+            if (!response.ok) {
+              throw new Error(`${model.name} API 호출 실패: ${response.status}`);
+            }
+
+            const data = await response.json();
+            evaluation = data.candidates?.[0]?.content?.parts?.[0]?.text || '평가를 받아오지 못했습니다.';
+            
+          } else if (model.type === 'gpt') {
+            // GPT API 호출
+            const response = await fetch('https://api.openai.com/v1/chat/completions', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`
+              },
+              body: JSON.stringify({
+                model: model.name,
+                messages: [
+                  {
+                    role: 'system',
+                    content: '당신은 중국어-한국어 자막 번역 전문가입니다. 번역 품질을 평가하고 개선 제안을 해주세요.'
+                  },
+                  {
+                    role: 'user',
+                    content: prompt
+                  }
+                ],
+                max_tokens: 1000,
+                temperature: 0.3
+              })
+            });
+
+            if (!response.ok) {
+              throw new Error(`${model.name} API 호출 실패: ${response.status}`);
+            }
+
+            const data = await response.json();
+            evaluation = data.choices?.[0]?.message?.content || '평가를 받아오지 못했습니다.';
+          }
+          
+          // 성공하면 루프 종료
+          console.log(`${model.name} (${model.type}) 모델로 평가 완료`);
+          break;
+          
+        } catch (error: any) {
+          console.warn(`${model.name} (${model.type}) 모델 호출 실패:`, error.message);
+          lastError = error;
+          // 다음 모델로 계속 시도
+          continue;
+        }
       }
 
-      const data = await response.json();
-      const evaluation = data.candidates?.[0]?.content?.parts?.[0]?.text || '평가를 받아오지 못했습니다.';
+      if (!evaluation) {
+        throw new Error(`모든 AI 모델 호출에 실패했습니다. 마지막 오류: ${lastError?.message || '알 수 없는 오류'}`);
+      }
       
       // 디버깅을 위해 AI 응답 출력
       console.log('AI 평가 응답:', evaluation);
@@ -1712,8 +1766,8 @@ const SubtitleTranslation: React.FC = () => {
         </div>
       )}
 
-      {/* 챗봇 위젯 */}
-      <ChatbotWidget initialContext={`현재 자막: ${currentSubtitle?.text_cn || ''}\n번역: ${currentSubtitle?.text_kr || ''}\n내 번역: ${userTranslation || ''}`} />
+      {/* 챗봇 위젯 - 임시 비활성화 */}
+      {/* <ChatbotWidget initialContext={`현재 자막: ${currentSubtitle?.text_cn || ''}\n번역: ${currentSubtitle?.text_kr || ''}\n내 번역: ${userTranslation || ''}`} /> */}
 
       {/* 로그인 모달 */}
       <LoginModal 
